@@ -17,7 +17,7 @@ This was checked on 2026-10-19 against the Hardcover docs source (github.com/har
 | UI element | Source | Found in docs | Verified live |
 |---|---|---|---|
 | Typo-tolerant search for books, authors and series | `search(query, query_type: "book"\|"author"\|"series", per_page, page) { results }`, backed by Typesense with per-field `typos` | yes | ☐ |
-| Book search hit: title, authors, series and position, ISBNs, cover, rating, ratings count, readers, moods, genres, content warnings, pages, audio length | `results.hits[].document`: `title, author_names, featured_series, featured_series_position, series_names, isbns, image, rating, ratings_count, users_count, users_read_count, moods (top 5), genres (top 5), content_warnings (top 5), pages, audio_seconds, release_year, release_date_i, description, slug` | yes | ☐ |
+| Book search hit: title, authors, series and position, ISBNs, cover, rating, ratings count, readers, genres, content warnings, pages, audio length | `results.hits[].document`: `title, author_names, featured_series, featured_series_position, series_names, isbns, image, rating, ratings_count, users_count, users_read_count, moods (top 5), genres (top 5), content_warnings (top 5), pages, audio_seconds, release_year, release_date_i, description, slug` | yes | ☐ |
 | Author search hit | `name, alternate_names, books_count, series_names, books (top 5 titles), image, slug` | yes | ☐ |
 | Series search hit | `name, author_name, author, books_count, primary_books_count, books, readers_count, slug` | yes | ☐ |
 | Release date and precision | `books.release_date` (date), `books.release_year` (int). The docs **don't say how unknown days are stored**. Heuristic: a null date with a year means year precision; a future 1 January or 31 December date is treated as year precision until checked live. | partly | ☐ |
@@ -27,13 +27,13 @@ This was checked on 2026-10-19 against the Hardcover docs source (github.com/har
 | Editions and formats | `editions { edition_format reading_format_id pages release_date isbn_10 isbn_13 audio_seconds publisher { name } }` | yes | ☐ |
 | Barcode lookup | `editions(where: { isbn_13: { _eq } })`, with an `isbn_10` fallback | yes | ☐ |
 | Publisher, first published | `default_physical_edition { publisher { name } release_date }`, `books.release_date` | yes | ☐ |
-| Community moods, genres, content warnings | the search document's `moods` / `genres` / `content_warnings` (top 5 each), plus `books.cached_tags` (jsonb, format undocumented) | yes | ☐ |
+| Genres, content warnings | the search document's `genres` / `content_warnings` (top 5 each), plus `books.cached_tags` (jsonb, format undocumented) | yes | ☐ |
 | Community rating | `books.rating` (0–5), `ratings_count`, `ratings_distribution` | yes | ☐ |
 | "More like this" candidates | `books.cached_similar_book_ids` (about 100, ordered) | yes | ☐ |
 
 ## What changes as a result
 
-1. **Pace, Tone and "Driven by" have no community data.** Hardcover has no StoryGraph-style scales; the "vibes" feature is a recommendation feed, not book attributes. So **"What readers say it feels like" shows only community moods**, and the three scales come only from your own reads (stats, filters, "More like this").
-2. **Mood percentages are cut.** The search document gives the *top 5* moods without counts, and `cached_tags` has no documented format. The book page lists the moods in order, without percentages. If `cached_tags` turns out to include counts, it will show "tagged by N readers" instead.
+1. **Moods and "how it felt" scales were removed** from the app (December 2026). The search document still returns `moods`; the app ignores it.
+2. **`cached_tags` has no documented format.** `tagsInCategory()` in `js/lib/normalize.js` reads both shapes seen so far.
 3. **Release-day precision needs live checking.** The precision heuristic sits in `js/lib/dates.js` behind one function, so it's easy to correct.
-4. **"More like this"** ranks Hardcover's `cached_similar_book_ids` against your own moods, scales and ratings, instead of only looking in your library.
+4. **"More like this"** ranks Hardcover's `cached_similar_book_ids` by shared authors and your ratings, instead of only looking in your library.

@@ -1,4 +1,4 @@
-import { html, icon, cover, authorLinks, seriesLabel, esc, raw, plural, morph } from '../ui.js';
+import { html, icon, cover, authorLinks, seriesLabel, esc, raw, plural, morph, initials } from '../ui.js';
 import { store } from '../store.js';
 import { searchAll, sourceStatus } from '../api.js';
 import { rankResults } from '../lib/search.js';
@@ -79,14 +79,14 @@ function resultsHtml() {
         authors: show('authors') && authors.length ? html`<section class="stack-sm"><h2 class="eyebrow">${authors.length > 1 ? 'Authors' : 'Author'}</h2><div class="list">${authors.map((a) => {
             const followed = [...store.authors.values()].some((x) => x.followed && normalize(x.name) === normalize(a.name));
             const href = a.hardcoverId ? `#/author/hc_${a.hardcoverId}` : `#/author/name/${encodeURIComponent(a.name)}`;
-            return html`<a class="list-row" href="${href}"><span style="flex:0 0 46px;height:46px;border-radius:23px;background:var(--surface-2);display:flex;align-items:center;justify-content:center;font:600 16px var(--display);overflow:hidden">${a.imageUrl ? html`<img src="${a.imageUrl}" alt="" width="46" height="46" style="object-fit:cover" referrerpolicy="no-referrer">` : a.name.split(' ').map((x) => x[0]).slice(0, 2).join('')}</span>
+            return html`<a class="list-row" href="${href}" data-k="${`a:${a.hardcoverId || a.name}`}"><span class="avatar">${a.imageUrl ? html`<img src="${a.imageUrl}" alt="" width="46" height="46" referrerpolicy="no-referrer">` : initials(a.name)}</span>
                 <span class="grow stack-sm" style="gap:2px"><span class="line-title">${raw(highlight(a.name, q))}</span><span class="small muted">${[a.booksCount ? plural(a.booksCount, 'book') : null, a.seriesNames?.length ? a.seriesNames.slice(0, 2).join(', ') : null].filter(Boolean).join(' · ')}</span></span>
                 ${followed ? html`<span class="badge badge-new">FOLLOWING</span>` : ''}</a>`;
         })}</div></section>` : '',
         series: show('series') && series.length ? html`<section class="stack-sm"><h2 class="eyebrow">Series</h2><div class="list">${series.map((s) => {
             const followed = [...store.series.values()].some((x) => x.followed && normalize(x.name) === normalize(s.name));
             const href = s.id ? `#/series/hc_${s.id}` : `#/series/name/${encodeURIComponent(s.name)}`;
-            return html`<a class="list-row" href="${href}">
+            return html`<a class="list-row" href="${href}" data-k="${`s:${s.id || s.name}`}">
                 <span class="grow stack-sm" style="gap:2px"><span class="line-title">${raw(highlight(s.name, q))}</span><span class="small muted" style="font-weight:500">${[s.authorName, s.booksCount ? plural(s.booksCount, 'book') : null].filter(Boolean).join(' · ')}</span></span>
                 ${followed ? html`<span class="badge badge-new">FOLLOWING</span>` : html`<span class="small accent">See series</span>`}</a>`;
         })}</div></section>` : '',
@@ -95,7 +95,7 @@ function resultsHtml() {
             const status = libraryStatus(b);
             const rel = releaseInfo(b);
             const future = rel.date && rel.date > new Date().toISOString().slice(0, 10);
-            return html`<div class="list-row"><a href="${bookHref(b)}" aria-label="Open ${b.title}">${cover(b, { size: 'sm', label: false })}</a>
+            return html`<div class="list-row" data-k="${b.key}"><a href="${bookHref(b)}" aria-label="Open ${b.title}">${cover(b, { size: 'sm', label: false })}</a>
                 <span class="grow stack-sm" style="gap:2px;min-width:0"><a class="line-title" href="${bookHref(b)}">${raw(highlight(b.title, q))}</a>
                     <span class="small muted">${authorLinks(b.authors)}${b.series?.name ? ` · ${seriesLabel(b.series)}` : ''}</span>
                     ${status ? html`<span class="small sage strong">${status}</span>` : future ? html`<span class="small accent strong">Out ${rel.label}</span>` : ''}
@@ -150,7 +150,10 @@ async function run(q, { exact = false } = {}) {
     state.remote = remote;
     let ranked = rankResults(q, combine(local, remote), ctx);
     const top = Math.max(ranked.books[0]?._score ?? 0, ranked.authors[0]?._score ?? 0, ranked.series[0]?._score ?? 0);
-    if (!exact && ranked.correction && top < 0.75) {
+    // A second search costs another Hardcover request, so only retry the
+    // spelling correction when the first search found nothing on Hardcover.
+    const hardcoverFound = remote?.hardcover === 'ok' && remote.books.some((b) => b.verified);
+    if (!exact && ranked.correction && top < 0.75 && !hardcoverFound) {
         const fixed = await searchAll(ranked.correction, { include }).catch(() => null);
         if (gen !== state.gen) return;
         const fixedRanked = rankResults(ranked.correction, combine(local, fixed), ctx);
@@ -159,7 +162,6 @@ async function run(q, { exact = false } = {}) {
     }
     state.results = ranked;
     state.loading = false;
-    remember(q.trim());
     paintResults();
 }
 
@@ -167,17 +169,19 @@ export default {
     tab: 'search',
     manual: true,
     render() {
+        // The field sits at the top and stays there (sticky), so tapping it
+        // never moves it: the iOS keyboard opens below it.
         return html`<div class="stack search-view">
             <h1 class="title">Search</h1>
+            <form class="searchbar" role="search" data-searchform>
+                <label>${icon('search', 20)}<span class="visually-hidden">Search authors, titles or series</span>
+                    <input type="search" name="q" value="${state.q}" placeholder="Authors, titles, series…" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" data-input>
+                    <button type="button" class="btn btn-icon btn-clear" aria-label="Clear search" data-action="clear" ${raw(state.q ? '' : 'hidden')}>${icon('close', 18)}</button>
+                    <a class="btn btn-soft btn-icon" href="#/scan" aria-label="Scan a barcode instead" style="border-radius:12px">${icon('scan', 22)}</a>
+                </label></form>
             <div class="chips scroll-x" role="radiogroup" aria-label="Result type">${[['all', 'All'], ['books', 'Books'], ['authors', 'Authors'], ['series', 'Series']].map(([v, l]) => html`<button type="button" class="chip chip-solid" role="radio" aria-checked="${String(state.filter === v)}" data-action="filter" data-v="${v}">${l}</button>`)}</div>
             <div class="stack" data-results aria-live="polite"></div>
-        </div>
-        <form class="searchbar" role="search" data-searchform>
-            <label>${icon('search', 20)}<span class="visually-hidden">Search authors, titles or series</span>
-                <input type="search" name="q" value="${state.q}" placeholder="Authors, titles, series…" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" data-input>
-                ${state.q ? html`<button type="button" class="btn btn-icon" style="border:0" aria-label="Clear search" data-action="clear">${icon('close', 18)}</button>` : ''}
-                <a class="btn btn-soft btn-icon" href="#/scan" aria-label="Scan a barcode instead" style="border-radius:12px">${icon('scan', 22)}</a>
-            </label></form>`;
+        </div>`;
     },
     mount(root, { query }) {
         const resultsEl = root.querySelector('[data-results]');
@@ -185,29 +189,21 @@ export default {
         paintResults = () => { if (resultsEl.isConnected) morph(resultsEl, resultsHtml()); };
         const initial = query.get('q');
         if (initial && initial !== state.q) { input.value = initial; run(initial); } else { state.results ? paintResults() : run(state.q); }
+        const clearBtn = root.querySelector('.btn-clear');
         input.addEventListener('input', () => {
             clearTimeout(timer);
             const v = input.value;
-            const clear = root.querySelector('[data-action="clear"]');
-            if (!v && clear) clear.remove();
+            clearBtn.hidden = !v;
             runLocal(v);
             if (v.trim().length >= 3) timer = setTimeout(() => run(v), REMOTE_DELAY);
         });
-        // While typing, dock the field at the top (see style.css "Search while typing").
-        let leaveTimer = null;
-        input.addEventListener('focus', () => {
-            clearTimeout(leaveTimer);
-            document.body.classList.add('search-typing');
-            window.scrollTo(0, 0);
-        });
-        input.addEventListener('blur', () => {
-            // wait a moment so a tapped result doesn't move under your finger
-            leaveTimer = setTimeout(() => { if (document.activeElement !== input) document.body.classList.remove('search-typing'); }, 400);
-        });
-        root.querySelector('[data-searchform]').addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); run(input.value); input.blur(); });
+        // Recent searches are what you searched for on purpose: a submitted
+        // search, or one whose result you opened (not every pause in typing).
+        root.querySelector('[data-searchform]').addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); if (input.value.trim()) remember(input.value.trim()); run(input.value); input.blur(); });
+        resultsEl.addEventListener('click', (e) => { if (e.target.closest('a[href^="#/book/"], a[href^="#/author/"], a[href^="#/series/"], [data-action="tbr"]') && state.q.trim()) remember(state.q.trim()); });
         if (!state.q && matchMedia('(min-width: 900px)').matches) input.focus();
         const unsub = store.subscribe(() => paintResults());
-        return () => { unsub(); paintResults = () => {}; clearTimeout(leaveTimer); document.body.classList.remove('search-typing'); };
+        return () => { unsub(); paintResults = () => {}; };
     },
     handlers: {
         filter(el) {
@@ -218,7 +214,7 @@ export default {
             if (['authors', 'series'].includes(state.filter) && state.filter !== was && state.q.trim().length >= 3) run(state.q);
             else paintResults();
         },
-        clear() { const i = document.querySelector('[data-input]'); i.value = ''; run(''); i.focus(); },
+        clear() { const i = document.querySelector('[data-input]'); i.value = ''; document.querySelector('.btn-clear').hidden = true; run(''); i.focus(); },
         recent(el) { const i = document.querySelector('[data-input]'); i.value = el.dataset.q; run(el.dataset.q); },
         clearRecent() { try { localStorage.removeItem(RECENT_KEY); } catch { /* blocked */ } paintResults(); },
         exact() { run(state.original, { exact: true }); },

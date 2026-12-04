@@ -48,7 +48,7 @@ export default {
         const avg = rated.length ? Math.round((rated.reduce((s, b) => s + b.rating, 0) / rated.length) * 10) / 10 : null;
         const today = todayIso();
         const upcoming = all.filter((b) => {
-            const lib = store.get('books', b.key);
+            const lib = store.findBook(b);
             const r = releaseInfo(lib || b);
             return r.date ? r.date >= today : lib?.status === 'upcoming';
         })
@@ -67,7 +67,7 @@ export default {
                 seriesGroups.set(b.series.name, g);
             } else standalone.push(b);
         }
-        const notInLibrary = standalone.filter((b) => !store.get('books', b.key));
+        const notInLibrary = standalone.filter((b) => !store.findBook(b));
         const bio = data?.bio || '';
 
         return html`<div class="stack">
@@ -104,16 +104,16 @@ export default {
                 <div class="book-row"><a href="${bookHref(next)}">${cover(next, { size: 'sm', label: false })}</a>
                     <div class="meta"><a class="title-sm" href="${bookHref(next)}">${next.title}</a>
                     ${next.series?.name ? html`<span class="small muted">${next.series.name}, book ${next.series.position}</span>` : ''}
-                    <span class="small accent strong">${releaseInfo(store.get('books', next.key) || next).label}${releaseInfo(next).when ? ` · ${releaseInfo(next).when}` : ''}</span></div>
-                    ${calendarLink(store.get('books', next.key) || next, { compact: true })}</div></section>` : ''}
+                    <span class="small accent strong">${releaseInfo(store.findBook(next) || next).label}${releaseInfo(next).when ? ` · ${releaseInfo(next).when}` : ''}</span></div>
+                    ${calendarLink(store.findBook(next) || next, { compact: true })}</div></section>` : ''}
 
             ${[...seriesGroups.entries()].map(([sname, list]) => {
                 list.sort((a, b) => a.series.position - b.series.position);
-                const readCount = list.filter((b) => store.get('books', b.key)?.status === 'read').length;
+                const readCount = list.filter((b) => store.findBook(b)?.status === 'read').length;
                 const sid = list.find((b) => b.series?.id)?.series.id;
                 return html`<section class="stack-sm"><div class="row-between"><h2 class="eyebrow">${sname}</h2><a class="btn-link small" href="${sid ? `#/series/hc_${sid}` : `#/series/name/${encodeURIComponent(sname)}`}">Read ${readCount} of ${list.length} · See series</a></div>
                 <div class="list">${list.map((b) => {
-                    const lib = store.get('books', b.key);
+                    const lib = store.findBook(b);
                     const r = releaseInfo(lib || b);
                     const right = lib?.status === 'read' && lib.rating ? `You: ${lib.rating}` : lib?.status === 'want' ? 'TBR' : lib?.status === 'reading' ? 'Reading' : r.date && r.date > today ? 'Coming soon' : '';
                     return html`<a class="list-row" href="${bookHref(b)}"><span class="small strong muted" style="width:52px">Book ${b.series.position}</span>${cover(b, { size: 'xs', label: false })}
@@ -122,7 +122,7 @@ export default {
             })}
 
             ${standalone.length ? html`<section class="stack-sm"><h2 class="eyebrow">More by ${name}</h2><div class="list">${standalone.slice(0, 20).map((b) => {
-                const lib = store.get('books', b.key);
+                const lib = store.findBook(b);
                 return html`<div class="list-row"><a href="${bookHref(b)}" aria-label="Open ${b.title}">${cover(b, { size: 'sm', label: false })}</a>
                     <a class="grow stack-sm" style="gap:2px" href="${bookHref(b)}"><span class="strong">${b.title}</span><span class="small muted">${[b.releaseDate?.slice(0, 4), lib ? null : 'not in your library yet'].filter(Boolean).join(' · ')}</span></a>
                     ${lib ? html`<span class="small sage strong">${lib.status === 'read' && lib.rating ? `You: ${lib.rating}` : { want: 'On your TBR', reading: 'Reading', dnf: 'DNF', upcoming: 'Coming soon' }[lib.status] || ''}</span>` : html`<button type="button" class="btn btn-outline btn-sm" data-action="tbr" data-key="${b.key}">Add to TBR</button>`}</div>`;

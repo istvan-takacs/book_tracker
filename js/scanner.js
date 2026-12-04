@@ -94,7 +94,7 @@ async function tx(mode, fn) {
 }
 
 export const queue = {
-    add: (isbn, reason = 'offline') => tx('readwrite', (s) => s.put({ isbn, reason, queuedAt: new Date().toISOString() })),
+    add: (isbn, reason = 'offline', extra = {}) => tx('readwrite', (s) => s.put({ isbn, reason, queuedAt: new Date().toISOString(), ...extra })),
     remove: (isbn) => tx('readwrite', (s) => s.delete(isbn)),
     async list() {
         try { return await tx('readonly', (s) => s.getAll()); } catch { return []; }

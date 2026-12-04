@@ -2,7 +2,8 @@
 // per second), so the app spends requests on what you're doing right now and
 // defers background work instead of tripping the limit.
 
-export const PRIORITY = { interactive: 0, background: 5 };
+// bulk (imports) keeps the same reserve as background work but waits longer.
+export const PRIORITY = { interactive: 0, background: 5, bulk: 5 };
 
 export function createLimiter({ capacity = 10, refillPerSecond = 1, now = () => Date.now() } = {}) {
     let tokens = capacity;

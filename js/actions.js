@@ -9,12 +9,13 @@ import { resolveFollow } from './lib/follow.js';
 import { importGoodreads as parseGoodreads } from './lib/goodreads.js';
 import { sameBook } from './lib/merge.js';
 import { isFinished } from './lib/stats.js';
+import { findDuplicates, pickKeeper, mergeCopies } from './lib/dedupe.js';
 import { lookupIsbn, searchAll } from './api.js';
 
 export const SHELF_LABELS = { want: 'TBR', reading: 'Reading', read: 'Read', dnf: 'DNF', upcoming: 'Upcoming' };
 
 const META_FIELDS = ['hardcoverId', 'googleVolumeId', 'slug', 'isbn13', 'title', 'subtitle', 'authors', 'series', 'releaseDate', 'datePrecision',
-    'coverUrl', 'description', 'pageCount', 'audioSeconds', 'narrator', 'publisher', 'firstPublished', 'genres', 'communityMoods',
+    'coverUrl', 'description', 'pageCount', 'audioSeconds', 'narrator', 'publisher', 'firstPublished', 'genres',
     'contentWarnings', 'rating', 'ratingsCount', 'readersCount', 'verified', 'sources', 'similarIds', 'editions', 'manual'];
 
 /** Book metadata worth keeping in Firestore; `rating` from sources is stored as communityRating. */
@@ -34,20 +35,63 @@ function snapshot(key) {
     return b ? structuredClone(b) : null;
 }
 
-function undoTo(key, before) {
-    return () => store.put('books', key, before);
+/**
+ * Undo that restores only the fields an action changed, so anything saved
+ * in the meantime (progress logged a second later) survives. A book that
+ * didn't exist before is removed again.
+ */
+function undoPatch(key, before, patch) {
+    if (!before) return () => store.remove('books', key);
+    const restore = {};
+    for (const f of Object.keys(patch)) restore[f] = before[f] === undefined ? null : structuredClone(before[f]);
+    return () => store.save('books', key, restore);
 }
+
+// ─── One library copy per book ──────────────────────────────────────
+
+/**
+ * Move a library book to a new key (its Hardcover key), keeping your data
+ * and remembering the old key so old links still open it. If a copy already
+ * exists under the new key, the two are merged.
+ */
+export function rekeyBook(oldKey, newKey, meta = null) {
+    const old = store.get('books', oldKey);
+    if (!old || !newKey || oldKey === newKey) return;
+    const target = store.get('books', newKey);
+    const fresh = meta ? metaOf(meta) : {};
+    const doc = target ? mergeCopies(target, [old]) : (({ key, ...rest }) => ({ ...rest, aliases: [...new Set([...(old.aliases || []), oldKey])] }))(old);
+    // Hardcover's metadata replaces the secondary source's; your data stays
+    Object.assign(doc, fresh);
+    store.batch([{ collection: 'books', key: newKey, doc }, { collection: 'books', key: oldKey, remove: true }]);
+}
+
+/**
+ * The key to write `meta` under: its library copy's key if you already have
+ * the book (from any source). A Hardcover result upgrades a copy saved from
+ * Google Books or Open Library to the Hardcover key.
+ */
+export function resolveKey(meta) {
+    const lib = store.findBook(meta);
+    if (!lib) return meta.key;
+    if (lib.key !== meta.key && meta.key?.startsWith('hc_') && !lib.key.startsWith('hc_')) {
+        rekeyBook(lib.key, meta.key, meta);
+        return meta.key;
+    }
+    return lib.key;
+}
+
+// ─── Shelves and reads ──────────────────────────────────────────────
 
 /** Add or move a book to a shelf. */
 export async function setShelf(meta, status, { quiet = false } = {}) {
-    const key = meta.key;
+    const key = resolveKey(meta);
     const before = snapshot(key);
     const now = new Date().toISOString();
     const patch = { ...(before ? {} : metaOf(meta)), status, addedAt: before?.addedAt || now, updatedAt: now };
     if (status === 'reading') {
         const reads = [...(before?.reads || [])];
         const last = reads[reads.length - 1];
-        if (!last || isFinished(last) || last.abandonedAt) reads.push({ startedAt: todayIso(), finishedAt: null, rating: null, formats: [store.settings.defaultFormat || 'print'] });
+        if (!last || isFinished(last) || last.abandonedAt) reads.push({ startedAt: todayIso(), finishedAt: null, rating: null, formats: [store.settings.defaultFormat || 'print'], ...(reads.some(isFinished) ? { reread: true } : {}) });
         patch.reads = reads;
         patch.progress = before?.status === 'reading' ? before.progress : { fraction: 0, mode: before?.progress?.mode || null, updatedAt: now };
     }
@@ -58,7 +102,7 @@ export async function setShelf(meta, status, { quiet = false } = {}) {
         patch.reads = reads;
     }
     await store.save('books', key, patch);
-    if (!quiet) toast(`${before ? 'Moved' : 'Added'} ${meta.title} to ${SHELF_LABELS[status]}`, { undo: undoTo(key, before) });
+    if (!quiet) toast(`${before ? 'Moved' : 'Added'} ${meta.title} to ${SHELF_LABELS[status]}`, { undo: undoPatch(key, before, patch) });
 }
 
 export async function removeBook(key) {
@@ -68,26 +112,37 @@ export async function removeBook(key) {
     toast(`Removed ${before.title} from your library`, { undo: () => store.put('books', key, before) });
 }
 
+/** A radar find you don't want: hidden from Upcoming, and not added again. */
+export async function dismissRelease(key) {
+    const before = snapshot(key);
+    if (!before) return;
+    const patch = { status: 'dismissed', isNew: false, updatedAt: new Date().toISOString() };
+    await store.save('books', key, patch);
+    toast(`Hid ${before.title}. It won’t be suggested again.`, { undo: undoPatch(key, before, patch) });
+}
+
 export async function updateProgress(key, fraction, mode) {
     await store.save('books', key, { progress: { fraction, mode, updatedAt: new Date().toISOString() }, updatedAt: new Date().toISOString() });
 }
 
 export async function startReread(meta) {
-    const before = snapshot(meta.key);
+    const key = resolveKey(meta);
+    const before = snapshot(key);
     const reads = [...(before?.reads || []), { startedAt: todayIso(), finishedAt: null, rating: null, formats: [store.settings.defaultFormat || 'print'], reread: true }];
-    await store.save('books', meta.key, { ...(before ? {} : metaOf(meta)), status: 'reading', reads, progress: { fraction: 0, mode: before?.progress?.mode || null, updatedAt: new Date().toISOString() } });
-    toast(`Started a re-read of ${meta.title}`, { undo: undoTo(meta.key, before) });
+    const patch = { ...(before ? {} : metaOf(meta)), status: 'reading', reads, progress: { fraction: 0, mode: before?.progress?.mode || null, updatedAt: new Date().toISOString() } };
+    await store.save('books', key, patch);
+    toast(`Started a re-read of ${meta.title}`, { undo: undoPatch(key, before, patch) });
 }
 
 /**
  * Finish (or re-rate) a read. `followAuthor` / `followSeries` are the reader's
  * explicit choices (true/false) or null for the rating-based default.
  */
-export async function finishBook(meta, { rating, startedAt, finishedAt, formats, scales, moods, review, followAuthor = null, followSeries = null, readIndex = null }) {
-    const key = meta.key;
+export async function finishBook(meta, { rating, startedAt, finishedAt, formats, review, followAuthor = null, followSeries = null, readIndex = null }) {
+    const key = resolveKey(meta);
     const before = snapshot(key);
     const reads = [...(before?.reads || [])];
-    const entry = { startedAt: startedAt || null, finishedAt: finishedAt || null, rating, formats: formats?.length ? formats : ['print'], scales: scales || {}, moods: moods || [] };
+    const entry = { startedAt: startedAt || null, finishedAt: finishedAt || null, rating, formats: formats?.length ? formats : ['print'] };
     let idx = readIndex ?? reads.findIndex((r) => !isFinished(r) && !r.abandonedAt);
     // editing a read marked 'read in 2019' / 'date unknown' keeps that unless a date is given
     const prev = idx >= 0 && idx != null ? reads[idx] : null;
@@ -96,25 +151,26 @@ export async function finishBook(meta, { rating, startedAt, finishedAt, formats,
     if (idx === -1 || idx == null) { reads.push(entry); idx = reads.length - 1; }
     else reads[idx] = { ...reads[idx], ...entry, startedAt: entry.startedAt || reads[idx].startedAt };
     const latest = [...reads].reverse().find((r) => isFinished(r));
-    await store.save('books', key, {
+    const patch = {
         ...(before ? {} : metaOf(meta)),
         status: 'read', reads, rating: latest?.rating ?? rating,
         review: review ?? before?.review ?? null,
         progress: { fraction: 1, mode: before?.progress?.mode || null, updatedAt: new Date().toISOString() },
         updatedAt: new Date().toISOString(),
-    });
+    };
+    await store.save('books', key, patch);
 
     const followed = [];
     const undoFollows = [];
     const authors = (meta.authors || before?.authors || []).slice(0, 2);
     if (resolveFollow(rating, followAuthor)) {
         for (const a of authors) {
-            const k = authorKey(a);
-            if (store.get('authors', k)?.followed) continue;
-            const prev = store.get('authors', k);
-            await followAuthorAction(a, { quiet: true, via: key });
+            const doc = authorDoc(a);
+            if (doc?.followed) continue;
+            const prevDoc = doc ? structuredClone(doc) : null;
+            const k = await followAuthorAction(a, { quiet: true, via: key });
             followed.push(a.name);
-            undoFollows.push(() => store.put('authors', k, prev));
+            undoFollows.push(() => (prevDoc ? store.put('authors', prevDoc.key, prevDoc) : store.remove('authors', k)));
         }
     }
     const series = meta.series || before?.series;
@@ -131,20 +187,48 @@ export async function finishBook(meta, { rating, startedAt, finishedAt, formats,
         }
     }
     const tail = followed.length ? ` · now following ${followed.join(' and ')}` : '';
-    toast(`Rated ${meta.title} ${rating} out of 10${tail}`, { undo: async () => { await undoTo(key, before)(); for (const u of undoFollows) await u(); } });
+    const undoBook = undoPatch(key, before, patch);
+    toast(`Rated ${meta.title} ${rating} out of 10${tail}`, { undo: async () => { await undoBook(); for (const u of undoFollows) await u(); } });
 }
 
+// ─── Authors and series ─────────────────────────────────────────────
+
+/** Your saved record for an author, whether it is keyed by Hardcover ID or by name. */
+export function authorDoc(author) {
+    if (!author) return null;
+    const n = normalize(author.name);
+    return store.get('authors', authorKey(author))
+        || [...store.authors.values()].find((a) => (author.id && a.hardcoverId === author.id) || (n && normalize(a.name) === n))
+        || null;
+}
+
+/** Move a name-keyed author to their Hardcover key once the ID is known. */
+export function rekeyAuthor(oldKey, hardcoverId) {
+    const old = store.get('authors', oldKey);
+    const newKey = `hc_${hardcoverId}`;
+    if (!old || oldKey === newKey) return newKey;
+    const { key, ...rest } = old;
+    const target = store.get('authors', newKey);
+    const doc = { ...rest, ...(target || {}), hardcoverId, followed: !!(old.followed || target?.followed), unmatchedAt: null };
+    delete doc.key;
+    store.batch([{ collection: 'authors', key: newKey, doc }, { collection: 'authors', key: oldKey, remove: true }]);
+    return newKey;
+}
+
+/** Follow an author. Returns the key their record is saved under. */
 export async function followAuthorAction(author, { quiet = false, via = null } = {}) {
-    const key = authorKey(author);
-    const existing = store.get('authors', key);
-    if (existing?.followed) return;
-    await store.save('authors', key, { hardcoverId: author.id || null, name: author.name, followed: true, followedVia: via || existing?.followedVia || null, followedAt: new Date().toISOString() });
+    let existing = authorDoc(author);
+    let key = existing?.key || authorKey(author);
+    if (existing && author.id && !existing.hardcoverId) { key = rekeyAuthor(existing.key, author.id); existing = store.get('authors', key); }
+    if (existing?.followed) return key;
+    await store.save('authors', key, { hardcoverId: author.id || existing?.hardcoverId || null, name: author.name, followed: true, followedVia: via || existing?.followedVia || null, followedAt: new Date().toISOString() });
     if (!quiet) toast(`Following ${author.name}. Their new books will show in Upcoming.`, { undo: () => store.save('authors', key, { followed: false }) });
+    return key;
 }
 
 export async function unfollowAuthor(author) {
-    const key = authorKey(author);
-    await store.save('authors', key, { hardcoverId: author.id || null, name: author.name, followed: false });
+    const key = authorDoc(author)?.key || authorKey(author);
+    await store.save('authors', key, { name: author.name, followed: false });
     toast(`Stopped following ${author.name}`, { undo: () => store.save('authors', key, { followed: true }) });
 }
 
@@ -155,13 +239,17 @@ export async function setSeriesFollow(series, followed) {
     toast(followed ? `Following ${series.name}` : `Stopped following ${series.name}`, { undo: () => store.save('series', key, { followed: !followed }) });
 }
 
+// ─── Release dates and manual books ─────────────────────────────────
+
 export async function setReleaseDate(meta, { date, sourceUrl = null, note = null }) {
-    const before = snapshot(meta.key);
-    await store.save('books', meta.key, {
+    const key = resolveKey(meta);
+    const before = snapshot(key);
+    const patch = {
         ...(before ? {} : { ...metaOf(meta), status: 'upcoming', addedAt: new Date().toISOString() }),
         releaseDateOverride: { date, sourceUrl, note, setAt: new Date().toISOString() },
-    });
-    toast(`Release date set for ${meta.title}`, { undo: undoTo(meta.key, before) });
+    };
+    await store.save('books', key, patch);
+    toast(`Release date set for ${meta.title}`, { undo: undoPatch(key, before, patch) });
 }
 
 export async function clearReleaseOverride(key) {
@@ -188,9 +276,28 @@ export async function setGoal(year, goal) {
     await store.saveSettings({ goals: { [year]: goal || null } });
 }
 
-export async function saveMoodsVocabulary(mood) {
-    const list = store.settings.customMoods || [];
-    if (!list.includes(mood)) await store.saveSettings({ customMoods: [...list, mood] });
+// ─── Duplicates ─────────────────────────────────────────────────────
+
+/** Library books saved more than once (from different sources). */
+export function libraryDuplicates() {
+    return findDuplicates([...store.books.values()]).map((group) => {
+        const keep = pickKeeper(group);
+        return { keep, others: group.filter((b) => b !== keep) };
+    });
+}
+
+/** Merge every duplicate group into its best copy, with one Undo. */
+export async function mergeDuplicates(groups = libraryDuplicates()) {
+    if (!groups.length) return;
+    const before = groups.flatMap(({ keep, others }) => [keep, ...others].map((b) => structuredClone(b)));
+    const ops = groups.flatMap(({ keep, others }) => [
+        { collection: 'books', key: keep.key, doc: mergeCopies(keep, others) },
+        ...others.map((o) => ({ collection: 'books', key: o.key, remove: true })),
+    ]);
+    await store.batch(ops);
+    toast(`Merged ${groups.length === 1 ? '1 book' : `${groups.length} books`} saved more than once`, {
+        undo: () => store.batch(before.map(({ key, ...doc }) => ({ collection: 'books', key, doc }))),
+    });
 }
 
 // ─── Goodreads import ───────────────────────────────────────────────
@@ -207,60 +314,70 @@ async function pool(items, size, fn, onEach) {
     await Promise.all(workers);
 }
 
-/** Find Hardcover/Google metadata for an imported row; fall back to the row itself. */
+/**
+ * Find Hardcover/Google metadata for an imported row. Uses the 'bulk'
+ * priority, which waits for Hardcover's request budget instead of giving up,
+ * so long imports still get matched (just more slowly).
+ */
 async function matchImported(row) {
     if (row.isbn13) {
-        const byIsbn = await lookupIsbn(row.isbn13).catch(() => null);
+        const byIsbn = await lookupIsbn(row.isbn13, { priority: 'bulk' }).catch(() => null);
         if (byIsbn) return byIsbn;
     }
     const q = `${row.title} ${row.authors[0]?.name || ''}`.trim();
-    const res = await searchAll(q).catch(() => null);
+    const res = await searchAll(q, { priority: 'bulk' }).catch(() => null);
     const found = res?.books?.find((b) => b.verified && sameBook(b, row)) || res?.books?.find((b) => sameBook(b, row));
     return found || null;
 }
 
+/**
+ * Import a Goodreads export. Each book is saved as soon as it is matched,
+ * so closing the app part-way keeps what was done; importing the same file
+ * again skips books already in the library.
+ */
 export async function importGoodreadsFile(text, { onProgress } = {}) {
     const { books, summary } = parseGoodreads(text);
-    const ops = [];
     const authorsSeen = new Map();
-    let matched = 0;
-    await pool(books, 3, async (row) => {
-        const meta = await matchImported(row);
-        if (meta) matched++;
-        const base = meta ? metaOf(meta) : metaOf({ title: row.title, authors: row.authors, isbn13: row.isbn13, pageCount: row.pageCount, publisher: row.publisher, verified: false, series: row.seriesHint });
-        const key = meta?.key || (row.isbn13 ? `isbn_${row.isbn13}` : `gr_${row.goodreadsId}`);
+    let matched = 0, already = 0;
+    const startedAt = Date.now();
+    await store.saveSettings({ importInProgress: { total: books.length, done: 0, startedAt: new Date(startedAt).toISOString() } });
+    await pool(books, 2, async (row) => {
+        const found = store.findBook({ title: row.title, authors: row.authors, isbn13: row.isbn13, key: null });
+        const meta = found ? null : await matchImported(row);
+        if (found) already++; else if (meta) matched++;
+        const key = found ? found.key : meta ? resolveKey(meta) : (row.isbn13 ? `isbn_${row.isbn13}` : `gr_${row.goodreadsId}`);
         const existing = store.get('books', key);
-        ops.push({
-            collection: 'books', key,
-            patch: {
-                ...base,
-                status: existing?.status && existing.status !== 'want' ? existing.status : row.status,
-                rating: existing?.rating ?? row.rating,
-                reads: existing?.reads?.length ? existing.reads : row.reads,
-                review: existing?.review || row.review,
-                owned: existing?.owned || row.owned,
-                tags: [...new Set([...(existing?.tags || []), ...row.customShelves])],
-                addedAt: existing?.addedAt || (row.addedAt ? `${row.addedAt}T12:00:00.000Z` : new Date().toISOString()),
-                importedFrom: 'goodreads',
-            },
+        const base = existing ? {} : meta ? metaOf(meta) : metaOf({ title: row.title, authors: row.authors, isbn13: row.isbn13, pageCount: row.pageCount, publisher: row.publisher, verified: false, series: row.seriesHint });
+        await store.save('books', key, {
+            ...base,
+            status: existing?.status && !['want', 'upcoming', 'dismissed'].includes(existing.status) ? existing.status : row.status,
+            rating: existing?.rating ?? row.rating,
+            reads: existing?.reads?.length ? existing.reads : row.reads,
+            review: existing?.review || row.review,
+            owned: existing?.owned || row.owned,
+            tags: [...new Set([...(existing?.tags || []), ...row.customShelves])],
+            addedAt: existing?.addedAt || (row.addedAt ? `${row.addedAt}T12:00:00.000Z` : new Date().toISOString()),
+            importedFrom: existing?.importedFrom || 'goodreads',
         });
         if (row.status === 'read' && (row.rating ?? 0) >= 6) {
-            for (const a of (meta?.authors || row.authors).slice(0, 1)) authorsSeen.set(authorKey(a), a);
+            for (const a of ((meta || found)?.authors || row.authors).slice(0, 1)) authorsSeen.set(normalize(a.name), a);
         }
-    }, onProgress);
-    await store.batch(ops);
-    await store.saveSettings({ lastImportAt: new Date().toISOString(), lastImportCount: books.length });
-    const suggestions = [...authorsSeen.entries()].filter(([k]) => !store.get('authors', k)?.followed).map(([, a]) => a);
-    return { summary: { ...summary, matched }, suggestions };
+    }, (done, total) => {
+        const eta = done ? Math.round(((Date.now() - startedAt) / done) * (total - done) / 1000) : null;
+        if (done % 10 === 0) store.saveSettings({ importInProgress: { total, done, startedAt: new Date(startedAt).toISOString() } });
+        onProgress?.(done, total, eta);
+    });
+    await store.saveSettings({ lastImportAt: new Date().toISOString(), lastImportCount: books.length, importInProgress: null });
+    const suggestions = [...authorsSeen.values()].filter((a) => !authorDoc(a)?.followed);
+    return { summary: { ...summary, matched, already }, suggestions };
 }
 
 export async function followMany(authors) {
-    const ops = authors.map((a) => ({ collection: 'authors', key: authorKey(a), patch: { hardcoverId: a.id || null, name: a.name, followed: true, followedAt: new Date().toISOString(), followedVia: 'goodreads-import' } }));
-    await store.batch(ops);
-    toast(`Following ${ops.length} authors`);
+    for (const a of authors) await followAuthorAction(a, { quiet: true, via: 'goodreads-import' });
+    toast(`Following ${authors.length === 1 ? '1 author' : `${authors.length} authors`}`);
 }
 
-// ─── Export ─────────────────────────────────────────────────────────
+// ─── Export and restore ─────────────────────────────────────────────
 
 function download(name, type, text) {
     const url = URL.createObjectURL(new Blob([text], { type }));
@@ -271,24 +388,64 @@ function download(name, type, text) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Settings that must not travel in a backup file (the private calendar link). */
+const PRIVATE_SETTINGS = ['calendarToken', 'importInProgress'];
+
 export function exportJson() {
+    const settings = Object.fromEntries(Object.entries(store.settings).filter(([k]) => !PRIVATE_SETTINGS.includes(k)));
     const data = {
-        exportedAt: new Date().toISOString(),
-        books: Object.fromEntries(store.books), authors: Object.fromEntries(store.authors), series: Object.fromEntries(store.series), settings: store.settings,
+        app: 'book-tracker', version: 1, exportedAt: new Date().toISOString(),
+        books: Object.fromEntries(store.books), authors: Object.fromEntries(store.authors), series: Object.fromEntries(store.series), settings,
     };
     download(`book-tracker-backup-${todayIso()}.json`, 'application/json', JSON.stringify(data, null, 2));
 }
 
+/** CSV cell: quoted, and text that a spreadsheet would run as a formula is made inert. */
+export function csvCell(v) {
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+}
+
 export function exportCsv() {
-    const cols = ['Title', 'Authors', 'Series', 'Book in series', 'Shelf', 'Your rating (out of 10)', 'Times read', 'Last finished', 'Formats', 'Moods', 'ISBN-13', 'Pages', 'Review'];
-    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [...store.books.values()].filter((b) => b.status !== 'upcoming').map((b) => {
+    const cols = ['Title', 'Authors', 'Series', 'Book in series', 'Shelf', 'Your rating (out of 10)', 'Times read', 'Last finished', 'Formats', 'ISBN-13', 'Pages', 'Review'];
+    const rows = [...store.books.values()].filter((b) => !['upcoming', 'dismissed'].includes(b.status)).map((b) => {
         const finished = (b.reads || []).filter((r) => isFinished(r));
         const last = finished[finished.length - 1];
         return [b.title, (b.authors || []).map((a) => a.name).join('; '), b.series?.name, b.series?.position, SHELF_LABELS[b.status] || b.status, b.rating, finished.length,
-            last?.finishedAt || last?.finishedYear, [...new Set(finished.flatMap((r) => r.formats || []))].join('; '), [...new Set(finished.flatMap((r) => r.moods || []))].join('; '), b.isbn13, b.pageCount, b.review].map(q).join(',');
+            last?.finishedAt || last?.finishedYear, [...new Set(finished.flatMap((r) => r.formats || []))].join('; '), b.isbn13, b.pageCount, b.review].map(csvCell).join(',');
     });
-    download(`book-tracker-library-${todayIso()}.csv`, 'text/csv', [cols.map(q).join(','), ...rows].join('\r\n'));
+    download(`book-tracker-library-${todayIso()}.csv`, 'text/csv', [cols.map(csvCell).join(','), ...rows].join('\r\n'));
+}
+
+/** Read a backup file. Returns counts to confirm, or throws with a reason the reader can act on. */
+export function parseBackup(text) {
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('That file isn’t a Book Tracker backup (it isn’t valid JSON).'); }
+    const ok = (x) => x && typeof x === 'object' && !Array.isArray(x);
+    if (!ok(data) || !ok(data.books)) throw new Error('That file isn’t a Book Tracker backup (it has no books).');
+    return {
+        data,
+        counts: { books: Object.keys(data.books).length, authors: Object.keys(data.authors || {}).length, series: Object.keys(data.series || {}).length },
+        exportedAt: data.exportedAt || null,
+    };
+}
+
+/** Replace the library with a backup. Books, authors and series not in the backup are removed. */
+export async function restoreBackup(data) {
+    const ops = [];
+    for (const c of ['books', 'authors', 'series']) {
+        const incoming = data[c] || {};
+        for (const k of store[c].keys()) if (!(k in incoming)) ops.push({ collection: c, key: k, remove: true });
+        for (const [k, v] of Object.entries(incoming)) {
+            if (!v || typeof v !== 'object') continue;
+            const { key, ...doc } = v;
+            ops.push({ collection: c, key: k, doc });
+        }
+    }
+    await store.batch(ops);
+    const settings = Object.fromEntries(Object.entries(data.settings || {}).filter(([k]) => !PRIVATE_SETTINGS.includes(k)));
+    if (Object.keys(settings).length) await store.saveSettings(settings);
 }
 
 // ─── Series in bulk ─────────────────────────────────────────────────
@@ -301,12 +458,13 @@ export function exportCsv() {
 export async function markSeriesRead(series, books, { rating = null, year = null, formats = ['print'], followSeries = false, followAuthor = false }) {
     if (!books.length) return;
     const now = new Date().toISOString();
-    const before = new Map(books.map((b) => [b.key, snapshot(b.key)]));
-    const ops = books.map((b) => {
-        const prev = store.get('books', b.key);
+    const keyed = books.map((b) => ({ b, key: resolveKey(b) }));
+    const before = new Map(keyed.map(({ key }) => [key, snapshot(key)]));
+    const ops = keyed.map(({ b, key }) => {
+        const prev = store.get('books', key);
         const reads = [...(prev?.reads || []), { startedAt: null, finishedAt: null, finishedYear: year || null, dateUnknown: !year, rating, formats, bulk: true }];
         return {
-            collection: 'books', key: b.key,
+            collection: 'books', key,
             patch: { ...(prev ? {} : metaOf(b)), status: 'read', rating: rating ?? prev?.rating ?? null, reads, addedAt: prev?.addedAt || now, updatedAt: now },
         };
     });
@@ -319,11 +477,12 @@ export async function markSeriesRead(series, books, { rating = null, year = null
         ops.push({ collection: 'series', key: sKey, patch: { id: series.id || null, name: series.name, authorNames: series.author?.name ? [series.author.name] : prev?.authorNames || [], maxPositionRead, followed: followSeries || !!prev?.followed } });
     }
     if (followAuthor && series.author?.name) {
-        const aKey = authorKey(series.author);
-        const prev = store.get('authors', aKey);
+        const author = { id: series.author.id || null, name: series.author.name };
+        const prev = authorDoc(author);
         if (!prev?.followed) {
+            const aKey = prev?.key || authorKey(author);
             undo.push(() => store.put('authors', aKey, prev ? structuredClone(prev) : null));
-            ops.push({ collection: 'authors', key: aKey, patch: { hardcoverId: series.author.id || null, name: series.author.name, followed: true, followedAt: now, followedVia: sKey } });
+            ops.push({ collection: 'authors', key: aKey, patch: { hardcoverId: author.id, name: author.name, followed: true, followedAt: now, followedVia: sKey } });
         }
     }
     await store.batch(ops);
@@ -340,13 +499,14 @@ export async function markSeriesRead(series, books, { rating = null, year = null
  * Rates the latest finished read; an unread book becomes "read, date unknown".
  */
 export async function rateBookQuick(meta, rating) {
-    const key = meta.key;
+    const key = resolveKey(meta);
     const before = snapshot(key);
     const reads = [...(before?.reads || [])];
     let i = -1;
     for (let j = reads.length - 1; j >= 0; j--) if (isFinished(reads[j])) { i = j; break; }
     if (i >= 0) reads[i] = { ...reads[i], rating };
     else reads.push({ startedAt: null, finishedAt: null, dateUnknown: true, rating, formats: [store.settings.defaultFormat || 'print'], bulk: true });
-    await store.save('books', key, { ...(before ? {} : { ...metaOf(meta), addedAt: new Date().toISOString() }), status: 'read', rating, reads });
-    toast(`Rated ${meta.title} ${rating} out of 10`, { undo: undoTo(key, before) });
+    const patch = { ...(before ? {} : { ...metaOf(meta), addedAt: new Date().toISOString() }), status: 'read', rating, reads };
+    await store.save('books', key, patch);
+    toast(`Rated ${meta.title} ${rating} out of 10`, { undo: undoPatch(key, before, patch) });
 }

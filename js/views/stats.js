@@ -30,7 +30,7 @@ export default {
         if (!s.books) {
             return html`<div class="stack"><div class="row-between"><h1 class="title">Stats</h1>${yearSelect}</div>
                 <div class="empty card"><h2 class="title-md">No finished books ${all ? 'yet' : `in ${year}`}</h2>
-                <p class="muted">Finish and rate a book to start your stats. “What you rate highest” appears once 3 or more books share a mood.</p>
+                <p class="muted">Finish and rate a book to start your stats.</p>
                 <a class="btn btn-primary" href="#/library?shelf=reading">Go to what you’re reading</a></div></div>`;
         }
 
@@ -65,16 +65,8 @@ export default {
                 ${formatRows.map(([l, n]) => html`<div class="bar-row"><span>${l}</span><span class="bar-track"><span class="bar-fill" style="width:${Math.round((n / maxFormat) * 100)}%"></span></span><span class="small muted">${n}</span></div>`)}
             </section>
 
-            <section class="card stack-sm" style="--label-w:140px"><h2 class="strong">What you rate highest</h2>
-                ${s.tastes.length ? html`<span class="small muted">Your average rating for books with each mood or feel. Only moods on 3 or more books are shown.</span>
-                    ${s.tastes.slice(0, 6).map((t) => html`<div class="bar-row"><span>${t.label} (${t.count})</span><span class="bar-track"><span class="bar-fill" style="width:${t.average * 10}%"></span></span><span class="strong" style="font-family:var(--display)">${t.average}</span></div>`)}
-                    ${s.tastes.length >= 2 ? html`<span class="small muted">You enjoy ${s.tastes[0].label.toLowerCase()} books the most${s.tastes.at(-1).average < s.tastes[0].average ? `; ${s.tastes.at(-1).label.toLowerCase()} books score lowest` : ''}.</span>` : ''}`
-                : html`<span class="small muted">Add moods or “How did it feel?” when you finish books. Once 3 books share one, you’ll see how you rate them here.</span>`}
-            </section>
-
             <section class="card stack-sm"><h2 class="strong">Top authors</h2>
-                ${s.topAuthors.map((a) => html`<div class="row-between"><span>${a.name}</span><span class="small muted">${plural(a.count, 'book')}${a.average != null ? ` · ${a.count > 1 ? 'average' : 'rated'} ${a.average}` : ''}</span></div>`)}
-                ${s.moods.length ? html`<h2 class="strong" style="margin-top:6px">Moods</h2><div class="chips">${s.moods.slice(0, 8).map((m) => html`<span class="tag">${m.mood} · ${plural(m.count, 'book')}</span>`)}</div>` : ''}
+                ${s.topAuthors.map((a) => html`<div class="row-between"><span>${a.name}</span><span class="small muted">${plural(a.count, 'book')}${a.average != null ? ` · ${a.count > 1 ? 'your average' : 'you rated it'} ${a.average} out of 10` : ''}</span></div>`)}
             </section>
         </div>`;
     },

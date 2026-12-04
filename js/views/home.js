@@ -31,7 +31,7 @@ function upNext(today) {
             .filter((b) => !b.releaseDate || b.releaseDate <= today)
             .sort((a, b) => a.position - b.position)[0];
         if (!next) continue;
-        const lib = store.get('books', next.key);
+        const lib = store.findBook(next);
         if (lib && ['read', 'reading', 'want', 'dnf'].includes(lib.status)) continue;
         const prevRating = [...store.books.values()].find((b) => b.series?.name === s.name && b.series?.position === next.position - 1)?.rating;
         out.push({ series: s, book: { ...next, series: { id: s.id, name: s.name, position: next.position }, authors: (s.authorNames || []).map((name) => ({ name })) }, prevRating });

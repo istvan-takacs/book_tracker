@@ -16,14 +16,14 @@ const LABELS = { 1: 'Awful', 2: 'Bad', 3: 'Poor', 4: 'Disappointing', 5: 'Okay',
 const FORMATS = [['print', 'Print'], ['ebook', 'Ebook'], ['audio', 'Audio']];
 
 const isRead = (b) => {
-    const lib = store.get('books', b.key);
+    const lib = store.findBook(b);
     return lib?.status === 'read' || (lib?.reads || []).some(isFinished);
 };
 
 export function openSeriesReadSheet(series, books) {
     const today = todayIso();
     const candidates = books.filter((b) => {
-        const r = releaseInfo(store.get('books', b.key) || b, today);
+        const r = releaseInfo(store.findBook(b) || b, today);
         return (!r.date || r.date <= today) && !isRead(b);
     });
     const thisYear = Number(today.slice(0, 4));
@@ -63,7 +63,7 @@ export function openSeriesReadSheet(series, books) {
             <div class="list" role="group" aria-label="Books to mark as read">${candidates.map((b) => html`<label class="check" style="padding:0 14px;gap:10px">
                 <input type="checkbox" data-book="${b.key}" ${raw(state.selected.has(b.key) ? 'checked' : '')}>
                 <span class="small strong muted" style="width:52px">Book ${b.series?.position != null ? formatPosition(b.series.position) : '–'}</span>
-                ${cover(store.get('books', b.key) || b, { size: 'xs', label: false })}<span class="grow">${b.title}</span></label>`)}</div>
+                ${cover(store.findBook(b) || b, { size: 'xs', label: false })}<span class="grow">${b.title}</span></label>`)}</div>
         </section>
 
         <fieldset class="stack-sm" style="border:0;padding:0;margin:0">
@@ -107,7 +107,7 @@ export function openSeriesReadSheet(series, books) {
         <div class="stack-sm"><span class="eyebrow sage">Marked as read</span><h2 class="title-md">Adjust ratings</h2>
             <span class="small muted">Tap a number to change a single book. Each tap saves straight away.</span></div>
         <div class="list">${state.marked.map((b) => {
-            const lib = store.get('books', b.key);
+            const lib = store.findBook(b);
             return html`<div class="stack-sm" style="padding:12px 14px;gap:8px">
                 <span class="strong">Book ${b.series?.position != null ? formatPosition(b.series.position) : '–'} · ${b.title}</span>
                 <div class="rating-grid" style="grid-template-columns:repeat(10,minmax(0,1fr));gap:4px" role="group" aria-label="Rate ${b.title} out of 10">

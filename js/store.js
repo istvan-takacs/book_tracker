@@ -3,7 +3,13 @@
 // mode, to localStorage. Collections live under users/{uid}/:
 //   books/{bookKey}  authors/{authorKey}  series/{seriesKey}  meta/settings
 
+import { sameBook } from './lib/merge.js';
+import { stripArticle } from './lib/text.js';
+
 const COLLECTIONS = ['books', 'authors', 'series'];
+
+/** Index key for a title: "The Salt Courts: A Novel" → "salt courts". */
+const titleKey = (t) => stripArticle((t || '').split(':')[0]);
 
 /** Firestore rejects `undefined`; drop it everywhere. */
 export function clean(value) {
@@ -37,6 +43,33 @@ class Store {
         this.backend = null;
         this.notifyQueued = false;
         this.errorListeners = new Set();
+        this.bookIndex = null;
+    }
+
+    /**
+     * The library copy of a book, whatever key it was saved under: its own
+     * key, a key it had before (aliases), its ISBN, or the same title and
+     * author. Books come from several sources with different keys, so a
+     * plain key lookup misses copies added from another source.
+     */
+    findBook(meta) {
+        if (!meta) return null;
+        const direct = meta.key && this.books.get(meta.key);
+        if (direct) return direct;
+        if (!this.bookIndex) {
+            const alias = new Map(), isbn = new Map(), title = new Map();
+            for (const b of this.books.values()) {
+                for (const a of b.aliases || []) alias.set(a, b);
+                for (const i of [b.isbn13, ...(b.isbns || [])]) if (i) isbn.set(i, b);
+                const t = titleKey(b.title);
+                if (t) title.set(t, [...(title.get(t) || []), b]);
+            }
+            this.bookIndex = { alias, isbn, title };
+        }
+        const { alias, isbn, title } = this.bookIndex;
+        if (meta.key && alias.has(meta.key)) return alias.get(meta.key);
+        for (const i of [meta.isbn13, ...(meta.isbns || [])]) if (i && isbn.has(i)) return isbn.get(i);
+        return (title.get(titleKey(meta.title)) || []).find((b) => sameBook(b, meta)) || null;
     }
 
     onError(fn) { this.errorListeners.add(fn); return () => this.errorListeners.delete(fn); }
@@ -56,6 +89,7 @@ class Store {
     subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
 
     notify() {
+        this.bookIndex = null;
         if (this.notifyQueued) return;
         this.notifyQueued = true;
         queueMicrotask(() => { this.notifyQueued = false; for (const fn of this.listeners) fn(this); });
@@ -70,7 +104,7 @@ class Store {
         this.settings = {};
         this.loaded = false;
         await backend.start({
-            onCollection: (name, map) => { this[name] = map; this.notify(); },
+            onCollection: (name, map) => { this[name] = map; if (name === 'books') this.bookIndex = null; this.notify(); },
             onSettings: (s) => { this.settings = s || {}; this.notify(); },
             onLoaded: () => { this.loaded = true; this.notify(); },
         });
@@ -102,13 +136,19 @@ class Store {
         this.persist(this.backend.remove(collection, key));
     }
 
-    /** ops: [{collection, key, patch}] written atomically where the backend allows. */
+    /**
+     * ops: [{collection, key, patch}] merges, [{collection, key, doc}] replaces,
+     * [{collection, key, remove: true}] deletes. Written atomically where the
+     * backend allows.
+     */
     async batch(ops) {
-        for (const { collection, key, patch } of ops) {
-            this[collection].set(key, { ...clean(deepMerge(this[collection].get(key) || {}, patch)), key });
+        for (const { collection, key, patch, doc, remove } of ops) {
+            if (remove) this[collection].delete(key);
+            else if (doc) this[collection].set(key, { ...clean(doc), key });
+            else this[collection].set(key, { ...clean(deepMerge(this[collection].get(key) || {}, patch)), key });
         }
         this.notify();
-        this.persist(this.backend.batch(ops.map((o) => ({ ...o, patch: clean(o.patch) }))));
+        this.persist(this.backend.batch(ops.map((o) => ({ ...o, patch: o.patch && clean(o.patch), doc: o.doc && clean(o.doc) }))));
     }
 
     async saveSettings(patch) {
@@ -152,7 +192,12 @@ export function firestoreBackend({ db, fs, uid }) {
         async batch(ops) {
             for (let i = 0; i < ops.length; i += 400) {
                 const b = fs.writeBatch(db);
-                for (const o of ops.slice(i, i + 400)) b.set(userDoc(o.collection, o.key), o.patch, { merge: true });
+                for (const o of ops.slice(i, i + 400)) {
+                    const ref = userDoc(o.collection, o.key);
+                    if (o.remove) b.delete(ref);
+                    else if (o.doc) b.set(ref, o.doc);
+                    else b.set(ref, o.patch, { merge: true });
+                }
                 await b.commit();
             }
         },
@@ -182,7 +227,14 @@ export function previewBackend() {
         async write(c, k, patch) { data[c][k] = deepMerge(data[c][k] || {}, patch); persist(); },
         async replace(c, k, doc) { data[c][k] = doc; persist(); },
         async remove(c, k) { delete data[c][k]; persist(); },
-        async batch(ops) { for (const o of ops) data[o.collection][o.key] = deepMerge(data[o.collection][o.key] || {}, o.patch); persist(); },
+        async batch(ops) {
+            for (const o of ops) {
+                if (o.remove) delete data[o.collection][o.key];
+                else if (o.doc) data[o.collection][o.key] = o.doc;
+                else data[o.collection][o.key] = deepMerge(data[o.collection][o.key] || {}, o.patch);
+            }
+            persist();
+        },
         async writeSettings(patch) { data.settings = deepMerge(data.settings, patch); persist(); },
         reset() { localStorage.removeItem(PREVIEW_KEY); },
     };

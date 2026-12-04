@@ -2,7 +2,7 @@
 
 A personal reading tracker and release radar. It's a phone-first PWA built for iPhone that also works on desktop.
 
-- **Track your reading:** TBR, Reading, Read and DNF shelves; progress by page, percent or audiobook time; ratings out of 10; reviews; re-reads; hybrid formats (print, ebook and audio in any combination); moods and a few "how did it feel" scales; a yearly goal; stats; Goodreads import; CSV and JSON export.
+- **Track your reading:** TBR, Reading, Read and DNF shelves; progress by page, percent or audiobook time; ratings out of 10; reviews; re-reads; hybrid formats (print, ebook and audio in any combination); a yearly goal; stats; Goodreads import; CSV and JSON export.
 - **Release radar:** rating a book 6 or higher follows its author and series. Their upcoming books appear in Upcoming (as a timeline or calendar) and in a Google Calendar you subscribe to once. You can set release dates yourself when you find one online.
 - **Search and scan:** typo-tolerant search across authors, titles and series, plus barcode scanning in bookshops. Scans work offline and are looked up later.
 

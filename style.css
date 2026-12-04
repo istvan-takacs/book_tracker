@@ -213,16 +213,20 @@ p { margin: 0; }
 .kv > :first-child { color: var(--muted); }
 .kv > :last-child { font-weight: 600; text-align: right; }
 
-/* ─── Search ─────────────────────────────────────────────── */
-.searchbar { position: fixed; left: 0; right: 0; bottom: var(--tabs-h); z-index: 15; padding: 10px 16px; background: var(--bg); }
+/* ─── Search ─────────────────────────────────────────────
+   The field sits at the top and stays there: sticky inside the page, so
+   focusing it never moves it and the iOS keyboard can never cover it. */
+.searchbar { position: sticky; top: var(--safe-top, 0px); z-index: 15; margin: 0 -20px; padding: 8px 20px 10px; background: var(--bg); box-shadow: 0 calc(-1 * var(--safe-top, 0px)) 0 var(--bg); }
 .searchbar label { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 6px 0 14px; border-radius: 16px; background: var(--surface-2); border: 1.5px solid var(--accent); max-width: 720px; margin: 0 auto; }
 .searchbar input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; }
 .searchbar input::-webkit-search-cancel-button { display: none; }
-.search-view { padding-bottom: calc(var(--tabs-h) + 100px); }
+.btn-clear { border: 0; background: transparent; color: var(--muted); }
+.btn-clear[hidden] { display: none; }
+.search-view { padding-bottom: calc(var(--kb, 0px) + 24px); }
 mark { background: var(--accent-soft); color: var(--accent); border-radius: 3px; padding: 0 1px; }
 .skeleton { background: var(--surface); border-radius: var(--radius); height: 88px; animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .55; } }
-@media (min-width: 900px) { .searchbar { position: sticky; top: 0; bottom: auto; padding: 0 0 16px; } }
+@media (min-width: 900px) { .searchbar { top: 0; margin: 0 -40px; padding: 8px 40px 12px; } }
 
 /* ─── Calendar ───────────────────────────────────────────── */
 .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
@@ -288,22 +292,29 @@ body.kb-open .sheet { bottom: var(--kb); max-height: calc(100dvh - var(--kb) - v
 body.kb-open .sheet-body { padding-bottom: 16px; }
 body.kb-open .toast { bottom: calc(var(--kb) + 12px); }
 
-/* ─── Search while typing (phones) ───────────────────────────
-   Pinning a bottom bar above the iOS keyboard means chasing a moving
-   target: iOS pans the page while you type and scroll, so the bar jumps
-   and can slip behind the keyboard. While the field is focused it docks at
-   the top instead, where the keyboard can never cover it, and the results
-   scroll underneath. Not typing: back at the bottom, in thumb reach. */
-@media (max-width: 899px) {
-    body.search-typing .tabs { display: none; }
-    body.search-typing .searchbar {
-        top: 0; bottom: auto;
-        padding: calc(var(--safe-top) + 8px) 16px 10px;
-        box-shadow: 0 6px 16px rgba(0, 0, 0, .18);
-    }
-    body.search-typing .search-view { padding-top: calc(var(--safe-top) + 64px); padding-bottom: calc(var(--kb) + 32px); }
-    body.search-typing .search-view > h1 { display: none; }
-}
-@media (prefers-reduced-motion: no-preference) {
-    .searchbar { transition: padding .15s ease; }
-}
+/* ─── Shared pieces ──────────────────────────────────────── */
+.avatar { flex: 0 0 46px; width: 46px; height: 46px; border-radius: 50%; overflow: hidden; background: var(--surface-2); color: var(--text); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.avatar-lg { flex-basis: 52px; width: 52px; height: 52px; }
+.hero-btn-icon { width: 44px; padding: 0; justify-content: center; }
+.btn-danger { border-color: var(--warn); color: var(--warn); }
+.btn-quiet { border-color: transparent; background: transparent; color: var(--muted); }
+.review { white-space: pre-wrap; font-size: 15px; line-height: 1.55; }
+.list-row.is-current { background: var(--surface-2); }
+.chip-select { padding-right: 10px; }
+.chip-select select { border: 0; background: transparent; color: inherit; font: inherit; font-size: 16px; min-height: 38px; outline: none; }
+.dow-long { display: none; }
+.wide-label { display: none; }
+@media (min-width: 900px) { .btn-wide-label { width: auto; padding: 0 14px; gap: 6px; } .wide-label { display: inline; } }
+@media (min-width: 900px) { .dow-short { display: none; } .dow-long { display: inline; } }
+
+/* ─── Finish sheet ───────────────────────────────────────── */
+.read-numbers { background: var(--surface-2); }
+.stat-tiles { display: grid; grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); gap: 10px; }
+.stat-tiles > div { display: flex; flex-direction: column; gap: 2px; }
+.stat-big { font: 700 20px/1.2 var(--display); }
+.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.three-col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.inset { background: var(--surface-2); }
+.disclosure { width: 100%; min-height: 56px; padding: 8px 14px; border-radius: 14px; border: 1.5px dashed var(--line); background: transparent; color: var(--text); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 700; font-size: 15px; text-align: left; }
+.chip-block { min-height: 50px; justify-content: center; border-radius: 14px; }

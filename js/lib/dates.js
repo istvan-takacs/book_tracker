@@ -89,12 +89,15 @@ export function relativeDays(days) {
 }
 
 /**
- * Upcoming timeline bucket. Books more than 30 days past drop off the timeline.
- * thisWeek = the next 7 days; thisMonth = the rest of this calendar month.
+ * Upcoming timeline bucket. Books more than 30 days past are 'past' (shown
+ * as "Out now, not on a shelf"). thisWeek = the next 7 days; thisMonth = the
+ * rest of this calendar month. A year-only date is "recent" only once that
+ * year is over, a month-only date once that month is over.
  */
 export function timeframe({ date, precision }, today = todayIso()) {
     if (!date || precision === 'none') return 'later';
-    if (precision !== 'day') return date.slice(0, 7) < today.slice(0, 7) ? 'recent' : 'later';
+    if (precision === 'year') return date.slice(0, 4) < today.slice(0, 4) ? 'recent' : 'later';
+    if (precision === 'month') return date.slice(0, 7) < today.slice(0, 7) ? 'recent' : 'later';
     const days = daysBetween(today, date);
     if (days < -30) return 'past';
     if (days < 0) return 'recent';
@@ -110,6 +113,15 @@ export function firstWeekday(locale) {
         if (info?.firstDay) return info.firstDay % 7;
     } catch { /* unsupported */ }
     return 1;
+}
+
+/** "today at 14:05", "yesterday at 9:30", "Monday 30 November at 14:05". */
+export function lastCheckedLabel(d, now = new Date()) {
+    const time = d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit' });
+    const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+    if (days === 0) return `today at ${time}`;
+    if (days === 1) return `yesterday at ${time}`;
+    return `${d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })} at ${time}`;
 }
 
 export { MONTHS, DAYS };

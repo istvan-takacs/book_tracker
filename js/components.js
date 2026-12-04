@@ -13,9 +13,9 @@ export function bookHref(book) {
     return `#/book/${encodeURIComponent(book.key)}`;
 }
 
-/** The library copy of a book, if it is in the library. */
+/** The library copy of a book, if it is in the library (under any key it was saved with). */
 export function inLibrary(book) {
-    return book?.key ? store.get('books', book.key) : null;
+    return book ? store.findBook(book) : null;
 }
 
 /** Community rating out of 5 from Hardcover, whichever field it arrived in. */
@@ -50,13 +50,14 @@ export function libraryStatus(book) {
     if (lib.status === 'want') return 'On your TBR';
     if (lib.status === 'dnf') return 'DNF';
     if (lib.status === 'upcoming') return 'Coming soon · in your Upcoming list';
+    if (lib.status === 'dismissed') return 'Hidden from Upcoming';
     return null;
 }
 
 export function bookRow(book, { actions = '', showRelease = false, badges = '', size = 'md' } = {}) {
     const status = libraryStatus(book);
     const rel = showRelease ? releaseInfo(book) : null;
-    return html`<article class="book-row">
+    return html`<article class="book-row" data-k="${book.key}">
         <a href="${bookHref(book)}" aria-label="Open ${book.title}">${cover(book, { size, label: false })}</a>
         <div class="meta">
             ${badges ? html`<div class="row wrap" style="gap:6px">${badges}</div>` : ''}
@@ -96,10 +97,16 @@ export function sectionHead(title, link = null) {
     return html`<div class="row-between"><h2 class="eyebrow">${title}</h2>${link ? html`<a class="btn-link" href="${link.href}">${link.label}</a>` : ''}</div>`;
 }
 
+const BANNERS = {
+    offline: ['You are offline. Showing your library; new searches resume when you are back online.', null],
+    limited: ['Book data limit reached for the moment. Showing your library and Google Books results.', null],
+    token: ['Hardcover’s access token needs replacing in the Worker. Showing your library and Google Books results meanwhile.', 'How to fix it'],
+    signin: ['Your sign-in wasn’t accepted by the book data service. Sign out and in again to fix it.', 'Sign in again'],
+    down: ['Book data is temporarily unavailable. Showing your library and Google Books results.', null],
+};
+
 export function hardcoverBanner(status) {
     if (!status || ['ok', 'unknown', 'unconfigured'].includes(status.hardcover)) return '';
-    const msg = status.hardcover === 'offline' ? 'You are offline. Showing your library; new searches resume when you are back online.'
-        : status.hardcover === 'limited' ? 'Book data limit reached for the moment. Showing your library and Google Books results.'
-            : 'Book data is temporarily unavailable. Showing your library and Google Books results.';
-    return html`<div class="banner banner-warn" role="status"><span class="dot" aria-hidden="true"></span><span>${msg} <a class="accent strong" href="#/settings">Details</a></span></div>`;
+    const [msg, action] = BANNERS[status.hardcover] || BANNERS.down;
+    return html`<div class="banner banner-warn" role="status"><span class="dot" aria-hidden="true"></span><span>${msg} <a class="accent strong" href="#/settings/sources">${action || 'Details'}</a></span></div>`;
 }

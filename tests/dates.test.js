@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { precisionOf, fromGooglePublished, formatRelease, relativeDays, timeframe, effectiveRelease, daysBetween, formatDay } from '../js/lib/dates.js';
+import { precisionOf, fromGooglePublished, formatRelease, relativeDays, timeframe, effectiveRelease, daysBetween, formatDay, lastCheckedLabel } from '../js/lib/dates.js';
 
 const TODAY = '2026-10-19';
 
@@ -49,4 +49,19 @@ test('a manual release date always wins', () => {
     const book = { releaseDate: '2027-01-01', datePrecision: 'year', releaseDateOverride: { date: '2027-04-15' } };
     assert.deepEqual(effectiveRelease(book), { date: '2027-04-15', precision: 'day', manual: true });
     assert.deepEqual(effectiveRelease({ releaseDate: '2027-01-01', datePrecision: 'year' }), { date: '2027-01-01', precision: 'year', manual: false });
+});
+
+test('year- and month-only dates count as out only once that year or month is over', () => {
+    assert.equal(timeframe({ date: '2026-01-01', precision: 'year' }, '2026-12-04'), 'later');
+    assert.equal(timeframe({ date: '2025-01-01', precision: 'year' }, '2026-12-04'), 'recent');
+    assert.equal(timeframe({ date: '2026-12-01', precision: 'month' }, '2026-12-04'), 'later');
+    assert.equal(timeframe({ date: '2026-11-01', precision: 'month' }, '2026-12-04'), 'recent');
+    assert.equal(timeframe({ date: '2026-10-01', precision: 'day' }, '2026-12-04'), 'past');
+});
+
+test('last checked label in plain words', () => {
+    const now = new Date(2026, 11, 4, 18, 0);
+    assert.equal(lastCheckedLabel(new Date(2026, 11, 4, 14, 5), now), 'today at 14:05');
+    assert.match(lastCheckedLabel(new Date(2026, 11, 3, 9, 30), now), /^yesterday at 0?9:30$/);
+    assert.match(lastCheckedLabel(new Date(2026, 10, 30, 14, 5), now), /^Monday,? 30 November at 14:05$/);
 });

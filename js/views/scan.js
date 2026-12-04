@@ -84,7 +84,7 @@ function panel() {
             <span class="small muted">Saved numbers are checked again each time you open the app.</span></div>`;
     }
     if (s.mode === 'found' && b) {
-        const inLib = store.get('books', b.key);
+        const inLib = store.findBook(b);
         const note = context(b);
         const cr = communityRating(b);
         return html`<section class="scan-panel" aria-label="Scanned book">
@@ -96,7 +96,6 @@ function panel() {
                     ${cr != null && b.ratingsCount ? html`<span class="small muted">${Number(cr).toFixed(1)} out of 5 from ${fmtNumber(b.ratingsCount)} Hardcover readers</span>` : ''}</div></div>
             ${note ? html`<div class="banner banner-sage">${icon('check', 20)}<span class="strong">${note}</span></div>` : ''}
             ${b.description ? html`<p class="small" style="line-height:1.5;color:#d6d9e3">${b.description.length > 260 ? b.description.slice(0, 240).replace(/\s+\S*$/, '') + '…' : b.description}</p>` : ''}
-            ${b.communityMoods?.length ? html`<div class="chips">${b.communityMoods.slice(0, 4).map((m) => html`<span class="tag">${m.toLowerCase()}</span>`)}</div>` : ''}
             ${inLib ? html`<a class="btn btn-primary btn-lg" href="${bookHref(b)}">Open in your library</a>`
                 : html`<button type="button" class="btn btn-primary btn-lg" data-action="tbr">Add to TBR</button>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button type="button" class="btn" data-action="start">Start reading</button><button type="button" class="btn" data-action="readIt">I’ve read it</button></div>`}
@@ -174,18 +173,26 @@ export default {
     },
 };
 
+const MAX_ATTEMPTS = 3;
+
 /** Look up queued scans (called on app start and when coming back online). */
 export async function processScanQueue() {
     if (!navigator.onLine) return;
     const items = await queue.list();
     for (const item of items) {
         try {
-            const book = await lookupIsbn(item.isbn);
+            const book = await lookupIsbn(item.isbn, { priority: 'background' });
             if (book) {
-                if (!store.get('books', book.key)) await setShelf(book, 'want', { quiet: true });
+                if (!store.findBook(book)) await setShelf(book, 'want', { quiet: true });
                 await queue.remove(item.isbn);
                 toast(`Found a saved scan: ${book.title} is now on your TBR`);
+            } else if ((item.attempts || 0) + 1 >= MAX_ATTEMPTS) {
+                // stop retrying on every launch; say so once and point to manual add
+                await queue.remove(item.isbn);
+                toast(`Couldn’t find the book with barcode ${item.isbn} after ${MAX_ATTEMPTS} tries. Add it by hand from Search.`, { duration: 8000 });
+            } else {
+                await queue.add(item.isbn, item.reason, { attempts: (item.attempts || 0) + 1, queuedAt: item.queuedAt });
             }
-        } catch { /* try again next time */ }
+        } catch { /* offline or rate limited: try again next time, without counting it */ }
     }
 }

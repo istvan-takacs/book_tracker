@@ -62,7 +62,7 @@ export function seriesModel(p) {
     return { entry, name, seriesDoc, main, extras, author, total: remote?.total || seriesDoc?.total || main.length, completed: remote?.completed ?? seriesDoc?.completed, id: p.id };
 }
 
-const libOf = (b) => store.get('books', b.key);
+const libOf = (b) => store.findBook(b);
 const isRead = (b) => (libOf(b)?.reads || []).some(isFinished) || libOf(b)?.status === 'read';
 
 function row(b, today) {

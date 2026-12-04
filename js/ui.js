@@ -46,6 +46,8 @@ const PATHS = {
     grid: '<rect x="4" y="4" width="6" height="7"/><rect x="14" y="4" width="6" height="7"/><rect x="4" y="14" width="6" height="7"/><rect x="14" y="14" width="6" height="7"/>',
     list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    share: '<path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/>',
+    eyeOff: '<path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 9 6 9 6a16 16 0 0 1-2.4 3M6.2 6.2C4 7.8 3 12 3 12s4 6 9 6a9 9 0 0 0 4.2-1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
 };
 
 export function icon(name, size = 22, label = null) {
@@ -69,13 +71,18 @@ if (typeof document !== 'undefined') {
 }
 
 const COVER_COLOURS = ['#2f5d62', '#6b3e5e', '#3d5a80', '#7a3b2e', '#4a3f6b', '#26303f', '#1f4e5f', '#556b3a', '#2e4a3a', '#7a5c24', '#2c4d6b', '#8a4b3a'];
-function hash(s) { let h = 0; for (const c of s || '') h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); }
+export function hash(s) { let h = 0; for (const c of s || '') h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); }
+
+/** A stable colour for a book (generated covers and the book page header). */
+export function bookColour(book) {
+    return COVER_COLOURS[hash((book?.title || 'Untitled') + (book?.authors?.[0]?.name || '')) % COVER_COLOURS.length];
+}
 
 /** A cover image, or a generated cover (title + author) when there is no image. */
 export function cover(book, { size = 'md', label = true } = {}) {
     const title = book?.title || 'Untitled';
     const author = book?.authors?.[0]?.name || '';
-    const bg = COVER_COLOURS[hash(title + author) % COVER_COLOURS.length];
+    const bg = bookColour(book);
     const alt = label ? `Cover of ${title}` : '';
     if (book?.coverUrl) {
         const ready = loadedCovers.has(book.coverUrl) ? ' class="ready"' : '';
@@ -104,16 +111,46 @@ export function formatPosition(p) {
 }
 
 // ─── Toasts ──────────────────────────────────────────────────────────
+// One toast at a time. A toast with Undo stays 10 seconds and pauses while
+// pointed at or focused (WCAG 2.2.1). When a newer toast replaces it, its
+// Undo is kept as `lastUndo`, offered in Settings for 10 minutes.
 let toastTimer = null;
-export function toast(message, { undo = null, duration = 5000 } = {}) {
+let current = null;
+export const lastUndo = { message: null, run: null, at: 0 };
+
+export function toast(message, { undo = null, duration = null } = {}) {
     const host = document.getElementById('toast');
     clearTimeout(toastTimer);
+    if (current?.undo && !current.used) Object.assign(lastUndo, { message: current.message, run: current.undo, at: Date.now() });
+    const entry = { message, undo, used: false };
+    current = entry;
+    if (undo) Object.assign(lastUndo, { message, run: undo, at: Date.now() });
+    const ms = duration ?? (undo ? 10000 : 5000);
     host.innerHTML = html`<span class="toast-msg">${message}</span>${undo ? html`<button type="button" class="toast-undo">Undo</button>` : ''}`.toString();
     host.hidden = false;
     host.classList.add('show');
     const hide = () => { host.classList.remove('show'); toastTimer = setTimeout(() => { host.hidden = true; }, 250); };
-    if (undo) host.querySelector('.toast-undo').onclick = async () => { hide(); await undo(); };
-    toastTimer = setTimeout(hide, duration);
+    const start = () => { clearTimeout(toastTimer); toastTimer = setTimeout(hide, ms); };
+    host.onpointerenter = host.onfocusin = () => clearTimeout(toastTimer);
+    host.onpointerleave = host.onfocusout = () => { if (current === entry) start(); };
+    if (undo) {
+        host.querySelector('.toast-undo').onclick = async () => {
+            entry.used = true;
+            if (lastUndo.run === undo) Object.assign(lastUndo, { message: null, run: null, at: 0 });
+            hide();
+            await undo();
+        };
+    }
+    start();
+}
+
+/** Run the most recent Undo that is still available (within 10 minutes). */
+export async function runLastUndo() {
+    if (!lastUndo.run || Date.now() - lastUndo.at > 10 * 60000) return false;
+    const fn = lastUndo.run;
+    Object.assign(lastUndo, { message: null, run: null, at: 0 });
+    await fn();
+    return true;
 }
 
 // ─── Bottom sheets ───────────────────────────────────────────────────
@@ -122,10 +159,14 @@ let sheetCleanup = null;
 /** Opens a sheet. `render(close)` returns {html, mount(el)}. Drag the handle or tap outside to close. */
 export function openSheet({ label, content, mount, onClose, tall = false }) {
     closeSheet();
+    // focus returns to whatever opened the sheet; the page behind can't be reached
+    const opener = document.activeElement;
+    const app = document.querySelector('.app');
     const host = document.getElementById('sheet-host');
     host.innerHTML = html`<div class="sheet-backdrop" data-close></div><section class="sheet${tall ? ' sheet-tall' : ''}" role="dialog" aria-modal="true" aria-label="${label}"><button type="button" class="sheet-handle" aria-label="Close" data-close></button><div class="sheet-body">${content}</div></section>`.toString();
     host.hidden = false;
     document.body.classList.add('sheet-open');
+    if (app) app.inert = true;
     const sheet = host.querySelector('.sheet');
     requestAnimationFrame(() => host.classList.add('show'));
     const close = () => closeSheet();
@@ -162,6 +203,8 @@ export function openSheet({ label, content, mount, onClose, tall = false }) {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('touchend', up);
         window.removeEventListener('pointerup', up);
+        if (app) app.inert = false;
+        if (opener?.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
         onClose?.();
     };
     const body = sheet.querySelector('.sheet-body');
@@ -196,6 +239,12 @@ export function delegate(root, handlers, events = ['click']) {
         return [type, fn];
     });
     return () => listeners.forEach(([t, fn]) => root.removeEventListener(t, fn));
+}
+
+/** "Ines Vahl" → "IV" (avatars without a photo). */
+export function initials(name, fallback = '') {
+    const parts = String(name || '').split(/\s+/).filter(Boolean);
+    return parts.length ? parts.map((p) => p[0]).slice(0, 2).join('').toUpperCase() : fallback;
 }
 
 export function plural(n, one, many = one + 's') {
@@ -245,11 +294,21 @@ function patchFormValue(from, to) {
     }
 }
 
+const keyOf = (n) => (n?.nodeType === 1 ? n.getAttribute('data-k') : null);
+
 function patchChildren(from, to) {
     const next = [...to.childNodes];
     let i = 0;
     for (; i < next.length; i++) {
         const want = next[i];
+        // Rows marked data-k="book key" are matched by key, not position, so
+        // adding a book at the top of a list moves the existing rows (and
+        // their loaded covers) instead of rebuilding every one below it.
+        const k = keyOf(want);
+        if (k && keyOf(from.childNodes[i]) !== k) {
+            const match = [...from.childNodes].slice(i + 1).find((c) => keyOf(c) === k);
+            if (match) from.insertBefore(match, from.childNodes[i]);
+        }
         const have = from.childNodes[i];
         if (!have) { from.appendChild(want); continue; }
         if (!sameNode(have, want)) { from.replaceChild(want, have); continue; }

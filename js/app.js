@@ -18,7 +18,7 @@ import book from './views/book.js';
 import author from './views/author.js';
 import series from './views/series.js';
 import { startKeyboardTracking } from './keyboard.js';
-import { pruneCache } from './api.js';
+import { pruneCache, clearCaches } from './api.js';
 
 const ROUTES = [
     [/^\/?$/, home],
@@ -67,15 +67,29 @@ function paint(route, { keepScroll = false } = {}) {
     if (keepScroll) window.scrollTo(0, y);
 }
 
+// A change that arrives while you're typing waits until you leave the field.
+let pendingRerender = false;
 const rerender = () => {
     if (!current || current.view.manual) return;
-    // don't clobber a field the reader is typing in
     const active = document.activeElement;
-    if (active && root.contains(active) && active.matches('input:not([type=checkbox]):not([type=file]), textarea, select')) return;
+    if (active && root.contains(active) && active.matches('input:not([type=checkbox]):not([type=file]), textarea, select')) { pendingRerender = true; return; }
+    pendingRerender = false;
     paint(current, { keepScroll: true });
+    updateTitle();
 };
+root.addEventListener('focusout', () => { if (pendingRerender) setTimeout(rerender, 0); });
+
+/** "The Salt Courts · Book Tracker", so screen readers announce where you are. */
+function updateTitle() {
+    if (!current) return;
+    const v = current.view;
+    const named = v.title?.(current);
+    document.title = named ? `${named} · Book Tracker` : v === home || !v.tab ? 'Book Tracker' : `${v.tab.replace(/^\w/, (c) => c.toUpperCase())} · Book Tracker`;
+}
 
 async function navigate() {
+    // the boot screen stays until your library has loaded (signed-out pages still work)
+    if (!store.loaded && (services.user || services.mode === 'preview')) return;
     const route = resolve();
     if (store.loaded && !store.settings.onboardedAt && route.view !== onboarding) { location.replace('#/onboarding'); return; }
     if (current?.cleanup) { try { (await current.cleanup)?.(); } catch (e) { console.warn(e); } }
@@ -86,7 +100,7 @@ async function navigate() {
     root.focus({ preventScroll: true });
     const result = route.view.mount?.(root, route, rerender);
     current.cleanup = result instanceof Promise ? result : Promise.resolve(result);
-    document.title = route.view === home || !route.view.tab ? 'Book Tracker' : `${route.view.tab.replace(/^\w/, (c) => c.toUpperCase())} · Book Tracker`;
+    updateTitle();
 }
 
 // One delegated listener for every view: elements with data-action call the
@@ -130,7 +144,7 @@ store.subscribe(() => {
     }
     if (store.loaded) rerender();
 });
-window.addEventListener('bt:rerender', () => { if (current) paint(current, { keepScroll: true }); });
+window.addEventListener('bt:rerender', () => { if (current) { paint(current, { keepScroll: true }); updateTitle(); } });
 window.addEventListener('hashchange', navigate);
 window.addEventListener('online', () => { processScanQueue(); toast('Back online'); });
 onSourceStatus(() => rerender());
@@ -150,7 +164,14 @@ async function bootFirebase() {
     const fb = await initFirebase(firebaseConfig);
     services.mode = 'firebase';
     services.signIn = () => fb.signIn();
-    services.signOut = async () => { await fb.signOut(); location.hash = '#/onboarding'; location.reload(); };
+    services.signOut = async () => {
+        // a shared device shouldn't keep your book data or searches after you sign out
+        await clearCaches().catch(() => null);
+        try { for (const k of Object.keys(localStorage)) if (k.startsWith('bt-')) localStorage.removeItem(k); } catch { /* blocked */ }
+        await fb.signOut();
+        location.hash = '#/onboarding';
+        location.reload();
+    };
     setIdTokenProvider(() => fb.idToken());
     const tokenDoc = (t) => fb.fs.doc(fb.db, 'calendarTokens', t);
     services.calendar = {

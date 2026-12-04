@@ -73,6 +73,12 @@ async function cached(key, ttlMs, loader) {
 
 export function pruneCache() { return persistentCache.prune(); }
 
+/** Forget every cached response (on sign-out). */
+export async function clearCaches() {
+    memory.clear();
+    await persistentCache.clear();
+}
+
 // ─── Hardcover via the Worker ───────────────────────────────────────
 export const hardcoverAvailable = () => !!workerUrl && sourceStatus.hardcover !== 'unconfigured';
 
@@ -86,10 +92,14 @@ function noteLimited(message) {
     if (Date.now() - limitedSince > LIMITED_NOTICE_AFTER) setHardcoverStatus('limited', message);
 }
 
-/** Wait for a token. Interactive calls wait briefly; background calls queue. */
+/**
+ * Wait for a token. Interactive calls wait briefly; background calls queue;
+ * bulk calls (a Goodreads import) wait as long as it takes.
+ */
+const MAX_WAIT = { interactive: 1500, background: 2 * MIN, bulk: 10 * MIN };
 async function acquire(priority) {
     if (limiter.tryTake(priority)) return;
-    const maxWait = priority === 'background' ? 2 * MIN : 1500;
+    const maxWait = MAX_WAIT[priority] ?? MAX_WAIT.interactive;
     const deadline = Date.now() + maxWait;
     while (Date.now() < deadline) {
         await sleep(Math.min(Math.max(limiter.waitMs(priority), 200), deadline - Date.now()));
@@ -252,16 +262,16 @@ export const seenBook = (key) => seen.get(key) || null;
  * Search everything. `onPartial` receives results as each source answers, so
  * the UI can show library and Google results before Hardcover returns.
  */
-export async function searchAll(q, { onPartial, include = {} } = {}) {
+export async function searchAll(q, { onPartial, include = {}, priority = 'interactive' } = {}) {
     const result = { books: [], authors: [], series: [], hardcover: hardcoverAvailable() ? 'pending' : 'unavailable', google: 'pending' };
     const emit = () => { remember(result.books); onPartial?.({ ...result }); };
     const tasks = [];
     if (hardcoverAvailable()) {
         // One request: author and series cards come from the book hits. The
         // dedicated author/series searches run only for the Authors/Series chips.
-        const calls = [hc('searchBooks', { q, n: 20 }, DAY)];
-        if (include.authors) calls.push(hc('searchAuthors', { q, n: 8 }, DAY));
-        if (include.series) calls.push(hc('searchSeries', { q, n: 8 }, DAY));
+        const calls = [hc('searchBooks', { q, n: 20 }, DAY, { priority })];
+        if (include.authors) calls.push(hc('searchAuthors', { q, n: 8 }, DAY, { priority }));
+        if (include.series) calls.push(hc('searchSeries', { q, n: 8 }, DAY, { priority }));
         tasks.push(Promise.allSettled(calls).then(([b, ...more]) => {
             if (b.status === 'fulfilled') {
                 const books = hits(b.value).map(fromHardcoverHit).filter(Boolean).map((x) => ({ ...x, key: `hc_${x.hardcoverId}`, verified: true }));
@@ -339,18 +349,22 @@ export async function bookDetails(key, known = null, { onPartial } = {}) {
 }
 
 /** Barcode or typed ISBN → merged book, or null when no source knows it. */
-export async function lookupIsbn(raw) {
+export async function lookupIsbn(raw, { priority = 'interactive' } = {}) {
     const isbn = toIsbn13(raw);
     if (!isbn) throw new SourceError('invalid_isbn', 'That is not a valid book barcode or ISBN.');
     let hcBook = null;
     if (hardcoverAvailable()) {
         try {
-            const data = await hc('editionByIsbn', { isbn13: isbn, isbn10: isbn13to10(isbn) || '0000000000' }, 30 * DAY);
+            const data = await hc('editionByIsbn', { isbn13: isbn, isbn10: isbn13to10(isbn) || '0000000000' }, 30 * DAY, { priority });
             const ed = data?.editions?.[0];
             if (ed?.book) hcBook = { ...fromHardcoverBook(ed.book), isbn13: isbn, pageCount: ed.pages || ed.book.pages || null };
         } catch { /* offline or Hardcover down: try the others */ }
     }
-    const [gb, ol] = await Promise.all([settle(googleByIsbn(isbn)), settle(openLibraryByIsbn(isbn))]);
+    // Hardcover knew it: Google only fills gaps, and Open Library only a missing cover
+    const [gb, ol] = await Promise.all([
+        settle(googleByIsbn(isbn)),
+        !hcBook || !hcBook.coverUrl ? settle(openLibraryByIsbn(isbn)) : null,
+    ]);
     if (!hcBook && !gb && !ol) return null;
     const merged = mergeBook({ hc: hcBook, gb, ol });
     merged.isbn13 = merged.isbn13 || isbn;
@@ -372,9 +386,9 @@ export async function authorDetails(hardcoverId) {
     return { ...authorFromHardcover(a), books };
 }
 
-export async function findAuthorByName(name) {
+export async function findAuthorByName(name, { priority = 'interactive' } = {}) {
     if (!hardcoverAvailable()) return null;
-    const data = await hc('searchAuthors', { q: name, n: 3 }, 7 * DAY);
+    const data = await hc('searchAuthors', { q: name, n: 3 }, 7 * DAY, { priority });
     const doc = hits(data)[0];
     return doc ? Number(doc.id) : null;
 }

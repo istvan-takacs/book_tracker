@@ -169,7 +169,7 @@ export function createHandler({ fetchImpl = (...a) => fetch(...a), cache = null,
         const events = calendarBooks(withKeys, todayIso(new Date(now()))).map(({ book, date }) => releaseEvent(book, date, { appUrl: env.APP_URL || '' }));
         const ics = buildIcs(events, { name: 'Book releases', now: new Date(now()) });
         const response = new Response(ics, {
-            headers: { 'content-type': 'text/calendar; charset=utf-8', 'cache-control': 'max-age=3600', 'content-disposition': 'inline; filename="book-releases.ics"' },
+            headers: { 'content-type': 'text/calendar; charset=utf-8', 'cache-control': 'max-age=300', 'content-disposition': 'inline; filename="book-releases.ics"' },
         });
         if (cache) await cache.put(cacheKey, response.clone());
         return response;
@@ -187,7 +187,8 @@ export function createHandler({ fetchImpl = (...a) => fetch(...a), cache = null,
             if (url.pathname === '/health') return json({ ok: true, hardcoverConfigured: !!env.HARDCOVER_TOKEN }, 200, cors);
             return json({ error: 'not_found' }, 404, cors);
         } catch (e) {
-            return json({ error: 'worker_error', message: e.message }, 500, cors);
+            console.error('worker_error', e);
+            return json({ error: 'worker_error', message: 'Something went wrong on the server.' }, 500, cors);
         }
     };
 }

@@ -32,7 +32,7 @@ export function finishedReads(books, year = null) {
 const avg = (xs) => (xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : null);
 const round1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
 
-export function computeStats(books, { year = null, minTasteBooks = 3 } = {}) {
+export function computeStats(books, { year = null } = {}) {
     const reads = finishedReads(books, year);
     const ratings = reads.map((x) => x.read.rating).filter((r) => r != null);
     const pages = reads.map((x) => x.book.pageCount).filter(Boolean);
@@ -69,10 +69,6 @@ export function computeStats(books, { year = null, minTasteBooks = 3 } = {}) {
         .sort((a, b) => b.count - a.count || (b.average ?? 0) - (a.average ?? 0))
         .slice(0, 5);
 
-    const moodCounts = new Map();
-    for (const { read } of reads) for (const m of read.moods || []) moodCounts.set(m, (moodCounts.get(m) || 0) + 1);
-    const moods = [...moodCounts.entries()].map(([mood, count]) => ({ mood, count })).sort((a, b) => b.count - a.count);
-
     return {
         books: reads.length,
         pages: pages.reduce((s, v) => s + v, 0),
@@ -83,37 +79,7 @@ export function computeStats(books, { year = null, minTasteBooks = 3 } = {}) {
         averageLength: pages.length ? Math.round(avg(pages)) : null,
         averageDaysToFinish: durations.length ? Math.round(avg(durations)) : null,
         topAuthors,
-        moods,
-        tastes: tastes(reads, minTasteBooks),
     };
-}
-
-const SCALE_LABELS = {
-    pace: { slow: 'Slow-paced', medium: 'Medium pace', fast: 'Fast-paced' },
-    tone: { light: 'Light', balanced: 'Balanced tone', dark: 'Dark' },
-    drivenBy: { plot: 'Plot-driven', both: 'Plot and character', characters: 'Character-driven' },
-};
-
-/** "What you rate highest": average rating per mood or scale value, on ≥ min books. */
-export function tastes(reads, min = 3) {
-    const groups = new Map();
-    const add = (label, rating) => {
-        const g = groups.get(label) || [];
-        g.push(rating);
-        groups.set(label, g);
-    };
-    for (const { read } of reads) {
-        if (read.rating == null) continue;
-        for (const m of read.moods || []) add(m, read.rating);
-        for (const [k, v] of Object.entries(read.scales || {})) {
-            const label = SCALE_LABELS[k]?.[v];
-            if (label) add(label, read.rating);
-        }
-    }
-    return [...groups.entries()]
-        .filter(([, rs]) => rs.length >= min)
-        .map(([label, rs]) => ({ label, average: round1(avg(rs)), count: rs.length }))
-        .sort((a, b) => b.average - a.average || b.count - a.count);
 }
 
 /** Goal progress: how far ahead (+) or behind (−) of an even pace you are. */
@@ -131,5 +97,56 @@ export function goalProgress(readCount, goal, today) {
         expected,
         aheadBy: readCount - expected,
         done: readCount >= goal,
+    };
+}
+
+/** 1 → "1st", 22 → "22nd", 113 → "113th". */
+export function ordinal(n) {
+    const tens = n % 100;
+    const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+    return `${n}${suffix}`;
+}
+
+/**
+ * Numbers about one read, for the "You finished" sheet: how long it took,
+ * your pace, how that compares with your other dated reads, and where it
+ * puts you this year. `read` may be unsaved (the sheet's current state);
+ * `readIndex` is its position in book.reads when it is already saved.
+ */
+export function readSummary(book, read, { books = [], today, goal = null, readIndex = null } = {}) {
+    const finishedAt = read.finishedAt || today;
+    const days = read.startedAt && finishedAt >= read.startedAt ? daysBetween(read.startedAt, finishedAt) + 1 : null;
+    const pages = book.pageCount || null;
+    const listened = (read.formats || []).includes('audio') && !(read.formats || []).some((f) => f !== 'audio');
+    const audioSeconds = listened && book.audioSeconds ? book.audioSeconds : null;
+
+    const others = [];
+    for (const b of books) {
+        (b.reads || []).forEach((r, i) => {
+            if (b.key === book.key && (r === read || i === readIndex)) return;
+            if (isFinished(r)) others.push({ book: b, read: r });
+        });
+    }
+    const dated = others.filter(({ read: r }) => r.startedAt && r.finishedAt && r.finishedAt >= r.startedAt)
+        .map(({ book: b, read: r }) => ({ days: daysBetween(r.startedAt, r.finishedAt) + 1, pages: b.pageCount || null }));
+    const averageDays = dated.length >= 2 ? Math.round(avg(dated.map((d) => d.days))) : null;
+    const paces = dated.filter((d) => d.pages).map((d) => d.pages / d.days);
+    const averagePagesPerDay = paces.length >= 2 ? Math.round(avg(paces)) : null;
+
+    const year = (read.finishedAt || (read.finishedYear ? `${read.finishedYear}` : null) || (read.dateUnknown ? null : today))?.slice(0, 4) || null;
+    const bookNumber = year ? others.filter(({ read: r }) => String(readYear(r)) === year).length + 1 : null;
+    return {
+        days,
+        pages,
+        pagesPerDay: days && pages ? Math.round(pages / days) : null,
+        audioSeconds,
+        minutesPerDay: days && audioSeconds ? Math.round(audioSeconds / 60 / days) : null,
+        averageDays,
+        daysVsAverage: days && averageDays ? days - averageDays : null,
+        averagePagesPerDay,
+        year,
+        bookNumber,
+        goal: goal || null,
+        goalLeft: goal && bookNumber ? Math.max(0, goal - bookNumber) : null,
     };
 }

@@ -39,6 +39,7 @@ export const persistentCache = {
     get: (key) => request('readonly', (s) => s.get(key)),
     set: (key, entry) => request('readwrite', (s) => s.put(entry, key)),
     delete: (key) => request('readwrite', (s) => s.delete(key)),
+    clear: () => request('readwrite', (s) => s.clear()),
 
     /** Drop entries past their keep-until date (runs once per app start). */
     async prune(now = Date.now()) {
